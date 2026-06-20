@@ -1,0 +1,56 @@
+# ============================================================
+# JARVIS AI Desktop Assistant — Dependencies
+# Python 3.12+
+# ============================================================
+
+# --- Core AI / LLM ---
+openai>=1.35.0              # DeepSeek is OpenAI-compatible
+tenacity>=8.3.0             # Retry with exponential back-off
+
+# --- Speech-to-Text ---
+faster-whisper>=1.0.3       # Local Whisper inference
+sounddevice>=0.4.7          # Microphone streaming
+numpy>=1.26.4               # Audio array processing
+webrtcvad>=2.0.10           # Voice Activity Detection
+
+# --- Text-to-Speech ---
+edge-tts>=6.1.12            # Microsoft neural TTS (free, online)
+pyttsx3>=2.90               # Offline TTS fallback
+pygame>=2.5.2               # Audio playback for edge-tts mp3
+
+# --- Wake Word ---
+pvporcupine>=3.0.2          # Picovoice Porcupine (free access key)
+pvrecorder>=1.2.2           # Audio recorder for Porcupine
+
+# --- Configuration ---
+pydantic-settings>=2.3.4    # Typed, validated settings
+python-dotenv>=1.0.1        # .env loading
+
+# --- Memory / Database ---
+chromadb>=0.5.4             # Local vector database
+sentence-transformers>=3.0.1 # Embeddings for ChromaDB
+
+# --- PC Automation ---
+pyautogui>=0.9.54           # Mouse & keyboard control
+psutil>=5.9.8               # System info (CPU, RAM, disk)
+pygetwindow>=0.0.9          # Window management
+
+# --- Web & Search ---
+duckduckgo-search>=6.2.6    # Free web search (no API key)
+requests>=2.32.3            # HTTP client
+beautifulsoup4>=4.12.3      # HTML parsing
+playwright>=1.44.0          # Browser automation (optional, advanced)
+
+# --- Scheduling / Async ---
+schedule>=1.2.2             # Reminder scheduler
+aiofiles>=23.2.1            # Async file I/O
+
+# --- Logging & Utilities ---
+rich>=13.7.1                # Beautiful console output
+colorlog>=6.8.2             # Colored logging
+python-dateutil>=2.9.0      # Date/time parsing
+
+# --- Testing ---
+pytest>=8.2.2
+pytest-asyncio>=0.23.7
+pytest-mock>=3.14.0

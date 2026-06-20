@@ -1,0 +1,107 @@
+# ============================================================
+# JARVIS AI — .gitignore
+# ============================================================
+
+# ── Python ────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.pyd
+*.pyo
+*.pyc
+*.egg
+*.egg-info/
+dist/
+build/
+.eggs/
+.Python
+env/
+venv/
+.venv/
+ENV/
+.env/
+pip-log.txt
+pip-delete-this-directory.txt
+.installed.cfg
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+MANIFEST
+
+# ── Secrets & Credentials ─────────────────────────────────
+.env
+.env.local
+.env.*.local
+*.key
+*.pem
+*.secret
+
+# ── JARVIS Data & Databases ───────────────────────────────
+data/
+logs/
+screenshots/
+*.db
+*.sqlite
+*.sqlite3
+
+# ── Vector Store (ChromaDB) ───────────────────────────────
+chroma/
+chroma_data/
+
+# ── AI Model Cache ────────────────────────────────────────
+data/models/
+*.gguf
+*.bin
+
+# ── Testing ───────────────────────────────────────────────
+.pytest_cache/
+.tox/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+*.cover
+*.py,cover
+.hypothesis/
+nosetests.xml
+test-results/
+
+# ── IDEs & Editors ────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+*.swn
+*~
+.DS_Store
+Thumbs.db
+
+# ── OS ────────────────────────────────────────────────────
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+desktop.ini
+
+# ── Misc ──────────────────────────────────────────────────
+*.log
+*.tmp
+*.temp
+*.bak
+*.backup
+*.orig
+.cache/
+.mypy_cache/
+.dmypy.json
+dmypy.json
+.ruff_cache/
+.pytype/

@@ -1,0 +1,60 @@
+[build-system]
+requires = ["setuptools>=61.0.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jarvis-ai"
+version = "1.0.0"
+description = "A powerful Windows desktop AI assistant powered by DeepSeek LLM, supporting voice and text inputs."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [
+    { name = "Hemanth", email = "hemanth@example.com" }
+]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: Microsoft :: Windows",
+    "License :: OSI Approved :: MIT License",
+]
+dependencies = [
+    "openai>=1.35.0",
+    "tenacity>=8.3.0",
+    "sounddevice>=0.4.7",
+    "numpy>=1.26.4",
+    "edge-tts>=6.1.12",
+    "pyttsx3>=2.90",
+    "pygame>=2.5.2",
+    "pydantic-settings>=2.3.4",
+    "python-dotenv>=1.0.1",
+    "chromadb>=0.5.4",
+    "pyautogui>=0.9.54",
+    "psutil>=5.9.8",
+    "pygetwindow>=0.0.9",
+    "duckduckgo-search>=6.2.6",
+    "requests>=2.32.3",
+    "beautifulsoup4>=4.12.3",
+    "aiofiles>=23.2.1",
+    "rich>=13.7.1",
+    "colorlog>=6.8.2",
+    "python-dateutil>=2.9.0"
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2.2",
+    "pytest-asyncio>=0.23.7",
+    "pytest-mock>=3.14.0"
+]
+voice-advanced = [
+    "faster-whisper>=1.0.3",
+    "webrtcvad>=2.0.10",
+    "pvporcupine>=3.0.2",
+    "pvrecorder>=1.2.2"
+]
+
+[project.scripts]
+jarvis = "main:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["agents*", "ai*", "config*", "memory*", "security*", "voice*"]
