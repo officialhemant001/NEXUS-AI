@@ -69,6 +69,7 @@ class SpeechToText:
             self._vad = None
         self._audio_queue: queue.Queue[bytes] = queue.Queue()
         self._is_listening = False
+        self._cancel_requested = False
         logger.info(
             "SpeechToText initialising. Model=%s, Device=%s",
             settings.whisper_model_size,
@@ -89,34 +90,85 @@ class SpeechToText:
                 except ImportError:
                     device = "cpu"
 
+            from pathlib import Path
+            model_dir = Path(__file__).resolve().parent.parent / "data" / "models"
+            model_dir.mkdir(parents=True, exist_ok=True)
+
             self._model = WhisperModel(
                 settings.whisper_model_size,
                 device=device,
                 compute_type=settings.whisper_compute_type,
+                download_root=str(model_dir),
             )
-            logger.info("Whisper model loaded on device: %s", device)
+            logger.info("Whisper model loaded on device: %s (cache: %s)", device, model_dir)
         except Exception as e:
             logger.error("Failed to load Whisper model: %s", e)
             raise RuntimeError(f"Could not load Whisper model: {e}") from e
 
-    def listen_and_transcribe(self, timeout: float = 10.0) -> TranscriptionResult | None:
+    @property
+    def is_listening(self) -> bool:
+        """Whether the microphone is currently active and capturing."""
+        return self._is_listening
+
+    def cancel_listening(self) -> None:
+        """Request cancellation of the current listen_and_transcribe call.
+
+        Safe to call from any thread. The listening loop will break on
+        its next iteration and return None.
+        """
+        self._cancel_requested = True
+        logger.debug("Listening cancellation requested.")
+
+    def listen_and_transcribe(
+        self, timeout: float = 10.0, max_retries: int = 3
+    ) -> TranscriptionResult | None:
         """
         Listen to the microphone until speech ends, then transcribe.
 
         Args:
             timeout: Maximum seconds to wait for speech to start.
+            max_retries: Number of times to retry on microphone errors.
 
         Returns:
             TranscriptionResult, or None if no speech detected.
         """
-        logger.info("Listening for speech...")
-        audio_frames = self._capture_speech(timeout=timeout)
+        self._cancel_requested = False
 
-        if not audio_frames:
-            logger.debug("No speech detected.")
-            return None
+        for attempt in range(1, max_retries + 1):
+            try:
+                logger.info("Listening for speech... (attempt %d/%d)", attempt, max_retries)
+                self._is_listening = True
+                audio_frames = self._capture_speech(timeout=timeout)
+                self._is_listening = False
 
-        return self._transcribe(audio_frames)
+                if self._cancel_requested:
+                    logger.debug("Listening was cancelled.")
+                    return None
+
+                if not audio_frames:
+                    logger.debug("No speech detected.")
+                    return None
+
+                return self._transcribe(audio_frames)
+
+            except Exception as e:
+                self._is_listening = False
+                logger.error(
+                    "Microphone error (attempt %d/%d): %s",
+                    attempt, max_retries, e,
+                )
+                if attempt < max_retries:
+                    backoff = 0.5 * attempt
+                    logger.info("Retrying in %.1fs...", backoff)
+                    time.sleep(backoff)
+                else:
+                    logger.error(
+                        "All %d microphone attempts failed. Giving up.",
+                        max_retries,
+                    )
+                    return None
+
+        return None  # Should not reach here, but just in case
 
     def _capture_speech(self, timeout: float = 10.0) -> list[bytes]:
         """
@@ -145,6 +197,10 @@ class SpeechToText:
                 # Timeout waiting for speech start
                 if not speech_started and elapsed > timeout:
                     logger.debug("Speech timeout after %.1fs", elapsed)
+                    break
+
+                # Check for cancellation
+                if self._cancel_requested:
                     break
 
                 # Max recording limit

@@ -265,11 +265,11 @@ Return valid JSON only — no markdown, no explanation.
 MEMORY_EXTRACTION_PROMPT = """Analyze this conversation message and extract any personal information or preferences to remember.
 
 Return a JSON object with keys to store, or null if nothing to remember:
-{
-  "user_name": "...",          // if user mentioned their name
-  "preference": "...",          // if user mentioned a preference  
-  "important_fact": "..."       // any other important personal fact
-}
+{{
+  "user_name": "...",
+  "preference": "...",
+  "important_fact": "..."
+}}
 
 Only return facts explicitly stated by the user. Return null if nothing to extract.
 Message: {message}

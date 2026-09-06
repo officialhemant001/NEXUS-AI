@@ -59,6 +59,7 @@ class WakeWordDetector:
     def __init__(self, on_detected: Callable[[], None]) -> None:
         self._on_detected = on_detected
         self._running = False
+        self._paused = threading.Event()   # When SET → paused (skip triggers)
         self._thread: threading.Thread | None = None
         self._whisper_model = None  # lazy-loaded once, shared across restarts
 
@@ -86,9 +87,28 @@ class WakeWordDetector:
     def stop(self) -> None:
         """Stop the wake word detector."""
         self._running = False
+        self._paused.clear()  # Ensure not paused so thread can exit
         if self._thread:
             self._thread.join(timeout=3.0)
         logger.info("Wake word detector stopped.")
+
+    def pause(self) -> None:
+        """Pause wake word detection without stopping the thread.
+
+        The background thread keeps running but skips trigger callbacks.
+        This avoids the expensive teardown/reinit cycle.
+        """
+        self._paused.set()
+        logger.info("Wake word detector paused.")
+
+    def resume(self) -> None:
+        """Resume wake word detection after a pause."""
+        self._paused.clear()
+        logger.info("Wake word detector resumed.")
+
+    @property
+    def is_paused(self) -> bool:
+        return self._paused.is_set()
 
     # ──────────────────────────────────────────────────────────────────────────
     # Internal dispatch
@@ -128,6 +148,9 @@ class WakeWordDetector:
             try:
                 while self._running:
                     pcm = recorder.read()
+                    if self._paused.is_set():
+                        time.sleep(0.05)
+                        continue
                     keyword_index = porcupine.process(pcm)
                     if keyword_index >= 0:
                         logger.info("Wake word detected via Porcupine!")
@@ -183,54 +206,64 @@ class WakeWordDetector:
         )
 
         try:
-            with sd.InputStream(
-                samplerate=_SAMPLE_RATE,
-                channels=1,
-                dtype="int16",
-                blocksize=_FRAME_SIZE,
-            ) as stream:
+            while self._running:
+                # Wait while paused (conversation mode active) without holding mic
+                if self._paused.is_set():
+                    time.sleep(0.05)
+                    continue
 
-                while self._running:
-                    # ── Step 1: wait for energy spike ────────────────────────
-                    frame, _ = stream.read(_FRAME_SIZE)
-                    audio_np = frame.flatten().astype("float32")
-                    energy = float(np.sqrt(np.mean(audio_np ** 2)))
+                try:
+                    with sd.InputStream(
+                        samplerate=_SAMPLE_RATE,
+                        channels=1,
+                        dtype="int16",
+                        blocksize=_FRAME_SIZE,
+                    ) as stream:
+                        while self._running and not self._paused.is_set():
+                            # ── Step 1: wait for energy spike ────────────────────────
+                            frame, _ = stream.read(_FRAME_SIZE)
+                            audio_np = frame.flatten().astype("float32")
+                            energy = float(np.sqrt(np.mean(audio_np ** 2)))
 
-                    if energy < _ENERGY_THRESHOLD:
-                        continue  # silence, keep waiting
+                            if energy < _ENERGY_THRESHOLD:
+                                continue  # silence, keep waiting
 
-                    # ── Step 2: record until silence or max length ────────────
-                    frames: list[bytes] = [frame.tobytes()]
-                    silent_count = 0
-
-                    while self._running and len(frames) < _MAX_RECORD_FRAMES:
-                        chunk, _ = stream.read(_FRAME_SIZE)
-                        chunk_np = chunk.flatten().astype("float32")
-                        chunk_energy = float(np.sqrt(np.mean(chunk_np ** 2)))
-                        frames.append(chunk.tobytes())
-
-                        if chunk_energy < _ENERGY_THRESHOLD:
-                            silent_count += 1
-                            if silent_count >= _SILENCE_FRAMES:
-                                break
-                        else:
+                            # ── Step 2: record until silence or max length ────────────
+                            frames: list[bytes] = [frame.tobytes()]
                             silent_count = 0
 
-                    if not self._running:
-                        break
+                            while self._running and not self._paused.is_set() and len(frames) < _MAX_RECORD_FRAMES:
+                                chunk, _ = stream.read(_FRAME_SIZE)
+                                chunk_np = chunk.flatten().astype("float32")
+                                chunk_energy = float(np.sqrt(np.mean(chunk_np ** 2)))
+                                frames.append(chunk.tobytes())
 
-                    # ── Step 3: verify wake word ──────────────────────────────
-                    if whisper_ok:
-                        detected = self._whisper_contains_wake_word(
-                            frames, wake, np
-                        )
-                    else:
-                        # Energy-only mode: any loud sound triggers
-                        detected = True
+                                if chunk_energy < _ENERGY_THRESHOLD:
+                                    silent_count += 1
+                                    if silent_count >= _SILENCE_FRAMES:
+                                        break
+                                else:
+                                    silent_count = 0
 
-                    if detected:
-                        logger.info("Wake word '%s' detected!", wake)
-                        self._trigger()
+                            if not self._running or self._paused.is_set():
+                                break
+
+                            # ── Step 3: verify wake word ──────────────────────────────
+                            if whisper_ok:
+                                detected = self._whisper_contains_wake_word(
+                                    frames, wake, np
+                                )
+                            else:
+                                # Energy-only mode: any loud sound triggers
+                                detected = True
+
+                            if detected:
+                                logger.info("Wake word '%s' detected!", wake)
+                                self._trigger()
+                except Exception as stream_err:
+                    if self._running and not self._paused.is_set():
+                        logger.warning("Sounddevice stream error: %s. Retrying...", stream_err)
+                        time.sleep(0.5)
 
         except Exception as e:
             logger.error(
@@ -296,6 +329,7 @@ class WakeWordDetector:
     ) -> bool:
         """Transcribe audio frames and check if wake word is present."""
         try:
+            import re
             audio_bytes = b"".join(frames)
             audio_array = np.frombuffer(audio_bytes, dtype=np.int16).astype("float32")
             audio_array /= 32768.0  # normalise to [-1, 1]
@@ -305,14 +339,34 @@ class WakeWordDetector:
                 language="en",
                 beam_size=1,        # fastest decode
                 best_of=1,
+                temperature=0.0,
+                condition_on_previous_text=False,
+                without_timestamps=True,
                 vad_filter=False,   # we already did VAD above
             )
-            text = " ".join(seg.text.strip() for seg in segments).lower()
+            raw_text = " ".join(seg.text.strip() for seg in segments).lower()
+            clean_text = re.sub(r"[^\w\s]", "", raw_text).strip()
 
-            if text:
-                logger.debug("Whisper wake-check: '%s'", text)
+            if clean_text:
+                logger.info("Wake-check heard: '%s'", clean_text)
 
-            return wake in text
+            words = clean_text.split()
+            target = wake.lower().strip()
+
+            if target in clean_text or target in words:
+                return True
+
+            # Phonetic / acoustic variants for "jarvis"
+            if target == "jarvis":
+                variants = {
+                    "jarvis", "javis", "jarvises", "jarves", "jarvice",
+                    "travis", "jahvis", "service", "jarviz", "jar vice", "jar viz",
+                    "hey jarvis", "hi jarvis", "ok jarvis",
+                }
+                if any(v in clean_text for v in variants) or any(w in variants for w in words):
+                    return True
+
+            return False
 
         except Exception as e:
             logger.debug("Whisper wake-check error: %s", e)

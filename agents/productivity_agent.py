@@ -184,6 +184,8 @@ class ProductivityAgent:
 
     def _reminder_scheduler_loop(self) -> None:
         """Background thread: check for due reminders every 30 seconds."""
+        # Brief pause on boot so initial assistant startup completes cleanly
+        time.sleep(5)
         while self._running:
             try:
                 if self._reminder_loop and self._reminder_loop.is_running():

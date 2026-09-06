@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import enum
 import io
 import logging
 import signal
@@ -108,6 +109,14 @@ logger = logging.getLogger(__name__)
 # JARVIS Application
 # ──────────────────────────────────────────────────────────────────────────────
 
+class ConversationState(enum.Enum):
+    """State machine for the voice conversation loop."""
+    IDLE = "idle"             # Background listening for wake word
+    LISTENING = "listening"   # Mic active, capturing user speech
+    PROCESSING = "processing" # AI brain is thinking
+    SPEAKING = "speaking"     # TTS is playing response
+
+
 class JarvisApp:
     """
     Top-level application class.
@@ -120,6 +129,7 @@ class JarvisApp:
         self._text_mode = text_mode
         self._running = False
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._state = ConversationState.IDLE
 
         # Subsystems (initialised in start())
         self._brain = None
@@ -174,8 +184,6 @@ class JarvisApp:
             db=self._memory._db,
             on_reminder=self._on_reminder,
         )
-        loop = asyncio.get_running_loop()
-        self._productivity_agent.start_reminder_scheduler(loop)
 
         # 6. DeepSeek client
         console.print("[cyan]  ► Connecting to DeepSeek API...[/]")
@@ -210,6 +218,10 @@ class JarvisApp:
             from voice.speech_to_text import SpeechToText
             self._stt = SpeechToText()
 
+        # Start reminder scheduler now that core initialization is complete
+        loop = asyncio.get_running_loop()
+        self._productivity_agent.start_reminder_scheduler(loop)
+
         console.print("\n[bold green]✓ JARVIS is ready.[/]\n")
 
         # 10. Startup greeting
@@ -224,12 +236,15 @@ class JarvisApp:
 
     async def _voice_input_loop(self) -> None:
         """
-        Full voice interaction loop.
+        Full voice interaction loop with continuous conversation mode.
 
-        1. Wake word detection (background thread via WakeWordDetector)
-        2. On detection: listen for command via STT
-        3. Process with AI brain
-        4. Speak response via TTS
+        State machine:
+            IDLE  ──[wake word]──►  LISTENING  ──[speech]──►  PROCESSING
+              ▲                        ▲                          │
+              │                        │                          ▼
+              │                        └──────── SPEAKING ◄───────┘
+              │                             │
+              └─── [dismiss / 2x silence] ──┘
         """
         from voice.wake_word import WakeWordDetector, _next_wake_response
 
@@ -237,60 +252,128 @@ class JarvisApp:
         console.print()
 
         # Synchronisation event: wake word detected
+        loop = asyncio.get_running_loop()
         wake_event = asyncio.Event()
 
         def on_wake_detected():
             """Called from wake word background thread."""
-            loop = asyncio.get_running_loop()
-            loop.call_soon_threadsafe(wake_event.set)
+            try:
+                loop.call_soon_threadsafe(wake_event.set)
+            except Exception as e:
+                logger.error("Error setting wake event: %s", e)
 
         self._wake_detector = WakeWordDetector(on_detected=on_wake_detected)
         self._wake_detector.start()
+        self._state = ConversationState.IDLE
 
         try:
             while self._running:
-                # Wait for wake word
+                # ─── IDLE: Wait for wake word ─────────────────────────────
+                self._state = ConversationState.IDLE
+                console.print("[dim]🟡 Idle — say 'Jarvis' to activate...[/]")
+
                 await wake_event.wait()
                 wake_event.clear()
 
                 if not self._running:
                     break
 
-                # Stop wake detector to avoid microphone stream conflict
+                # Pause wake detector during conversation (don't destroy it)
                 if self._wake_detector:
-                    self._wake_detector.stop()
-                    self._wake_detector = None
+                    self._wake_detector.pause()
 
                 # Respond to wake word
                 wake_response = _next_wake_response()
                 console.print(f"\n[bold yellow]JARVIS:[/] [italic]{wake_response}[/]")
                 await self._tts.speak_now(wake_response)
 
-                # Listen for command
-                console.print("[dim]Listening...[/]")
-                result = self._stt.listen_and_transcribe(timeout=8.0)
+                # ─── CONVERSATION MODE ────────────────────────────────────
+                # Stay in conversation until exit, dismiss, or repeated silence
+                consecutive_silence = 0
+                MAX_CONSECUTIVE_SILENCE = 2
 
-                if result and result.text.strip():
+                while self._running:
+                    # ── LISTENING ──────────────────────────────────────────
+                    self._state = ConversationState.LISTENING
+                    console.print("[bold green]🟢 Listening...[/]")
+
+                    result = await asyncio.get_running_loop().run_in_executor(
+                        None, lambda: self._stt.listen_and_transcribe(timeout=8.0)
+                    )
+
+                    if not self._running:
+                        break
+
+                    # Handle no speech detected
+                    if not result or not result.text.strip():
+                        consecutive_silence += 1
+                        console.print(
+                            f"[dim]No speech detected. "
+                            f"({consecutive_silence}/{MAX_CONSECUTIVE_SILENCE})[/]"
+                        )
+                        if consecutive_silence >= MAX_CONSECUTIVE_SILENCE:
+                            console.print(
+                                "[dim]Returning to standby. "
+                                "Say 'Jarvis' to activate again.[/]\n"
+                            )
+                            break  # Exit conversation mode → back to IDLE
+                        continue  # Try listening again
+
+                    # Speech detected — reset silence counter
+                    consecutive_silence = 0
                     user_text = result.text.strip()
                     console.print(f"\n[bold blue]You:[/] {user_text}")
 
-                    # Check for exit commands
+                    # Check for full exit commands (shutdown JARVIS)
                     if self._is_exit_command(user_text):
                         await self._shutdown("Voice command")
-                        break
+                        return
 
-                    # Process with AI brain
-                    await self._process_and_respond(user_text)
-                else:
-                    console.print("[dim]No speech detected.[/]")
+                    # Check for conversation dismissal (back to idle)
+                    if self._is_dismiss_command(user_text):
+                        dismiss_msg = "Okay, I'll be here if you need me."
+                        console.print(f"\n[bold yellow]JARVIS:[/] {dismiss_msg}\n")
+                        await self._tts.speak_now(dismiss_msg)
+                        break  # Exit conversation mode → back to IDLE
 
-                # Restart wake word detector for the next turn
-                if self._running:
-                    self._wake_detector = WakeWordDetector(on_detected=on_wake_detected)
-                    self._wake_detector.start()
+                    # ── PROCESSING ─────────────────────────────────────────
+                    self._state = ConversationState.PROCESSING
+                    console.print("[bold cyan]🔄 Thinking...[/]")
+
+                    try:
+                        response = await self._brain.process(user_text)
+                    except Exception as e:
+                        response = f"I encountered an error: {e}"
+                        logger.error("Brain error: %s", e, exc_info=True)
+
+                    # ── SPEAKING ───────────────────────────────────────────
+                    self._state = ConversationState.SPEAKING
+                    console.print(f"\n[bold yellow]JARVIS:[/] {response}")
+                    console.print("[bold magenta]🔊 Speaking...[/]")
+
+                    try:
+                        await self._tts.speak_and_wait(response)
+                    except Exception as e:
+                        logger.error("TTS error: %s", e)
+                        console.print(f"[dim red]TTS error: {e}[/]")
+
+                    # Small pause before re-listening (avoid echo pickup)
+                    await asyncio.sleep(0.3)
+
+                    # Loop back to LISTENING automatically
+                    # (no wake word needed — we're in conversation mode)
+
+                # ─── End of conversation mode ─────────────────────────────
+                # Resume wake word detector for next activation
+                if self._running and self._wake_detector:
+                    wake_event.clear()
+                    self._wake_detector.resume()
 
         except asyncio.CancelledError:
             pass
+        except Exception as e:
+            logger.error("Voice loop error: %s", e, exc_info=True)
+            console.print(f"[bold red]Voice loop error:[/] {e}")
         finally:
             if self._wake_detector:
                 self._wake_detector.stop()
@@ -351,7 +434,10 @@ class JarvisApp:
             return answer.strip().lower() in ("yes", "y")
         else:
             # Voice confirmation
-            result = self._stt.listen_and_transcribe(timeout=5.0)
+            loop = asyncio.get_running_loop()
+            result = await loop.run_in_executor(
+                None, lambda: self._stt.listen_and_transcribe(timeout=5.0)
+            )
             if result and result.text:
                 return any(word in result.text.lower() for word in ("yes", "yeah", "confirm", "ok", "sure"))
             return False
@@ -391,10 +477,21 @@ class JarvisApp:
 
     @staticmethod
     def _is_exit_command(text: str) -> bool:
-        """Check if user wants to exit."""
-        exit_phrases = {"quit", "exit", "goodbye", "bye", "shutdown", "stop", "farewell"}
+        """Check if user wants to fully shut down JARVIS."""
+        exit_phrases = {"quit", "exit", "shutdown", "stop"}
         lower = text.lower().strip().rstrip(".")
-        return lower in exit_phrases or lower.startswith(("quit", "exit", "bye", "goodbye"))
+        return lower in exit_phrases or lower.startswith(("quit", "exit", "shutdown"))
+
+    @staticmethod
+    def _is_dismiss_command(text: str) -> bool:
+        """Check if user wants to end the conversation (return to idle)."""
+        dismiss_phrases = (
+            "that's all", "thats all", "thank you", "thanks",
+            "never mind", "nevermind", "go to sleep", "goodbye",
+            "bye", "farewell", "i'm done", "im done", "that will be all",
+        )
+        lower = text.lower().strip().rstrip(".")
+        return any(phrase in lower for phrase in dismiss_phrases)
 
     @staticmethod
     def _print_banner() -> None:

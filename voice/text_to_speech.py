@@ -44,6 +44,7 @@ class TextToSpeech:
         self._engine_type = "edge-tts"
         self._pyttsx_engine = None
         self._worker_task: asyncio.Task | None = None
+        self._speech_complete: asyncio.Event | None = None  # Set when TTS finishes
 
         # Test edge-tts availability
         try:
@@ -83,6 +84,8 @@ class TextToSpeech:
 
     async def start_worker(self) -> None:
         """Start the background TTS worker task."""
+        self._speech_complete = asyncio.Event()
+        self._speech_complete.set()  # Initially "complete" (not speaking)
         self._worker_task = asyncio.create_task(self._speech_worker())
         logger.info("TTS worker started.")
 
@@ -104,8 +107,27 @@ class TextToSpeech:
             return
         # Clean text for TTS (remove markdown, special chars)
         clean = self._clean_for_tts(text)
+        if self._speech_complete:
+            self._speech_complete.clear()  # Mark as "speaking"
         await self.queue.put(clean)
         logger.debug("Queued for TTS: %.60s", clean)
+
+    async def speak_and_wait(self, text: str) -> None:
+        """
+        Speak text and wait until playback is fully complete.
+
+        This is the primary method for the conversation loop — it ensures
+        the microphone is not restarted until TTS finishes.
+        """
+        if not text or not text.strip():
+            return
+        clean = self._clean_for_tts(text)
+        if self._speech_complete:
+            self._speech_complete.clear()
+        await self.queue.put(clean)
+        # Wait for the worker to finish playing this utterance
+        if self._speech_complete:
+            await self._speech_complete.wait()
 
     async def speak_now(self, text: str) -> None:
         """
@@ -113,7 +135,13 @@ class TextToSpeech:
         Bypasses the queue — use for critical announcements.
         """
         clean = self._clean_for_tts(text)
-        await self._synthesize(clean)
+        self._speaking = True
+        try:
+            await self._synthesize(clean)
+        finally:
+            self._speaking = False
+            if self._speech_complete:
+                self._speech_complete.set()
 
     @property
     def is_speaking(self) -> bool:
@@ -136,6 +164,8 @@ class TextToSpeech:
                 logger.error("TTS synthesis error: %s", e)
             finally:
                 self._speaking = False
+                if self._speech_complete:
+                    self._speech_complete.set()  # Signal that speech is done
                 self.queue.task_done()
 
     async def _synthesize(self, text: str) -> None:

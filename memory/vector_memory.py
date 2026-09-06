@@ -53,9 +53,16 @@ class VectorMemory:
                 path=str(settings.chroma_persist_dir),
             )
 
-            self._embedding_fn = embedding_functions.SentenceTransformerEmbeddingFunction(
-                model_name=settings.embedding_model
-            )
+            try:
+                self._embedding_fn = embedding_functions.SentenceTransformerEmbeddingFunction(
+                    model_name=settings.embedding_model
+                )
+            except Exception as embed_err:
+                logger.warning(
+                    "SentenceTransformer embedding function unavailable (%s). Falling back to ChromaDB DefaultEmbeddingFunction (ONNX).",
+                    embed_err,
+                )
+                self._embedding_fn = embedding_functions.DefaultEmbeddingFunction()
 
             self._collection = self._client.get_or_create_collection(
                 name="jarvis_memory",

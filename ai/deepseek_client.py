@@ -265,6 +265,11 @@ class DeepSeekClient:
 
         All extra kwargs are passed directly to chat.completions.create().
         """
+        if not settings.deepseek_api_key or "your-deepseek-api-key" in settings.deepseek_api_key:
+            raise RuntimeError(
+                "DeepSeek API key is not configured. Please add your valid DEEPSEEK_API_KEY to the .env file."
+            )
+
         try:
             response = await self._client.chat.completions.create(
                 model=self.model,
@@ -279,6 +284,11 @@ class DeepSeekClient:
             )
             return response
         except APIStatusError as e:
+            if e.status_code == 401:
+                logger.error("DeepSeek API authentication failed (401). Check DEEPSEEK_API_KEY in .env.")
+                raise RuntimeError(
+                    "DeepSeek API authentication failed (401). Please verify your DEEPSEEK_API_KEY in the .env file."
+                ) from e
             logger.error("DeepSeek API error %d: %s", e.status_code, e.message)
             raise
         except Exception as e:
@@ -286,18 +296,24 @@ class DeepSeekClient:
             raise
 
     @staticmethod
-    def _safe_parse_json(text: str) -> dict | list | str:
-        """Parse JSON, returning the original string if parsing fails."""
+    def _safe_parse_json(text: str) -> dict | list | None:
+        """Parse JSON, returning parsed dict/list or None."""
+        if not text or not text.strip() or text.strip().lower() in ("null", "none", "{}"):
+            return None
         try:
-            return json.loads(text)
+            return json.loads(text.strip())
         except (json.JSONDecodeError, TypeError):
-            # Try to extract JSON from markdown code blocks
             import re
             match = re.search(r"```(?:json)?\s*([\s\S]+?)\s*```", text)
             if match:
                 try:
-                    return json.loads(match.group(1))
+                    return json.loads(match.group(1).strip())
                 except json.JSONDecodeError:
                     pass
-            logger.warning("Failed to parse JSON response: %.200s", text)
-            return text
+            obj_match = re.search(r"(\{[\s\S]*\}|\[[\s\S]*\])", text)
+            if obj_match:
+                try:
+                    return json.loads(obj_match.group(1).strip())
+                except json.JSONDecodeError:
+                    pass
+            return None
